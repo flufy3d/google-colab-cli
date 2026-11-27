@@ -659,7 +659,7 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
         do_rm()
         os._exit(0)
 
-    for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+    for name in ("SIGHUP", "SIGTERM", "SIGINT", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue

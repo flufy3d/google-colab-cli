@@ -10,12 +10,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import urllib.request
 
 DEFAULT_SESSION = "bonsai"
 DEFAULT_GPU = "L4"
 DEFAULT_CTX = 262144
 DEFAULT_PORT = 8000
 DEFAULT_GDRIVE_DIR = "/content/drive/MyDrive/colab-bonsai-2.5"
+DEFAULT_KEEP_ALIVE_SEC = 120
 REMOTE_SCRIPT_NAME = "bonsai_remote_serve.sh"
 
 
@@ -73,6 +77,8 @@ def build_ssh_tunnel_cmd(
         "-o",
         "ServerAliveInterval=30",
         "-o",
+        "ServerAliveCountMax=3",
+        "-o",
         f"ProxyCommand={proxy_cmd}",
         "root@colab-runtime",
     ]
@@ -91,6 +97,42 @@ def session_exists(colab_cmd: list[str], session: str) -> bool:
     for line in result.stdout.splitlines():
         if line.strip().startswith(prefix):
             return True
+    return False
+
+
+def try_adopt_untracked_session(session: str, gpu: str) -> bool:
+    """Adopt a matching untracked [?] Colab session (e.g. created in Web UI) if available."""
+    try:
+        from colab_cli.common import _apply_proxy_info, state
+        from colab_cli.state import SessionState
+    except ImportError:
+        return False
+
+    target_hw = gpu.upper()
+    tracked_endpoints = {s.endpoint for s in state.store.load().values()}
+    for a in state.client.list_assignments():
+        if a.endpoint in tracked_endpoints:
+            continue
+        if (a.accelerator or "").upper() != target_hw:
+            continue
+        info = a.runtime_proxy_info
+        s = SessionState(
+            name=session,
+            endpoint=a.endpoint,
+            url=info.url if info else "",
+            token=info.token if info else "",
+            accelerator=a.accelerator,
+            variant=a.variant,
+            machine_shape=a.machine_shape,
+        )
+        if info:
+            _apply_proxy_info(s, info)
+        state.store.add(s)
+        print(
+            f"[deploy] Adopted existing web {target_hw} session '{a.endpoint}' as '{session}'.",
+            flush=True,
+        )
+        return True
     return False
 
 
@@ -120,6 +162,88 @@ def run_remote_serve(
     if returncode != 0:
         raise subprocess.CalledProcessError(returncode, proc.args)
     return public_url
+
+
+def _keep_alive_worker(
+    colab_cmd: list[str],
+    session: str,
+    port: int,
+    interval_sec: int,
+    stop_event: threading.Event,
+) -> None:
+    """Periodically probe local /health and `colab status` to keep runtime and token alive."""
+    health_url = f"http://127.0.0.1:{port}/health"
+    while not stop_event.wait(interval_sec):
+        try:
+            with urllib.request.urlopen(health_url, timeout=10) as resp:
+                status = resp.status
+        except Exception:
+            status = None
+        res = subprocess.run(
+            [*colab_cmd, "status", "-s", session],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        ts = time.strftime("%H:%M:%S")
+        print(
+            f"[keep-alive {ts}] health={status or 'down'} status_rc={res.returncode}",
+            flush=True,
+        )
+
+
+def run_supervised_tunnel(
+    colab_cmd: list[str],
+    session: str,
+    port: int,
+    keep_alive_sec: int,
+) -> None:
+    """Maintain the SSH port-forward with periodic keep-alive and automatic reconnect."""
+    tunnel_cmd = build_ssh_tunnel_cmd(colab_cmd, session, port)
+    stop_event = threading.Event()
+    ka_thread: threading.Thread | None = None
+    if keep_alive_sec > 0:
+        ka_thread = threading.Thread(
+            target=_keep_alive_worker,
+            args=(colab_cmd, session, port, keep_alive_sec, stop_event),
+            daemon=True,
+        )
+        ka_thread.start()
+
+    print(
+        f"[deploy] Forwarding http://127.0.0.1:{port} -> Colab:{port} "
+        f"(keep-alive={keep_alive_sec}s, auto-reconnect ON; press Ctrl+C to disconnect)...",
+        flush=True,
+    )
+    try:
+        while not stop_event.is_set():
+            proc = subprocess.Popen(tunnel_cmd)
+            try:
+                rc = proc.wait()
+            except KeyboardInterrupt:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                raise
+            if stop_event.is_set():
+                break
+            if not session_exists(colab_cmd, session):
+                print(
+                    f"[deploy] Session '{session}' is no longer active on Colab. Exiting.",
+                    flush=True,
+                )
+                break
+            print(
+                f"[deploy] SSH tunnel exited (code {rc}); reconnecting in 3s...",
+                flush=True,
+            )
+            time.sleep(3)
+    finally:
+        stop_event.set()
+        if ka_thread is not None:
+            ka_thread.join(timeout=2)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -168,6 +292,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--api-key",
         default="",
         help="Optional API key for llama-server (auto-generated when --public is set)",
+    )
+    parser.add_argument(
+        "--keep-alive",
+        type=int,
+        default=DEFAULT_KEEP_ALIVE_SEC,
+        help="Keep-alive probe interval in seconds during tunnel mode (0 to disable, default: 120)",
     )
     parser.add_argument(
         "--no-tunnel",
@@ -222,13 +352,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[deploy] ERROR: missing {script_path}", file=sys.stderr)
         return 1
 
-    if not session_exists(colab_cmd, args.session):
+    if session_exists(colab_cmd, args.session):
+        print(f"[deploy] Reusing existing session '{args.session}'.", flush=True)
+    elif not try_adopt_untracked_session(args.session, args.gpu):
         run_step(
             [*colab_cmd, "new", "--gpu", args.gpu, "-s", args.session],
             f"Creating {args.gpu} session '{args.session}'...",
         )
-    else:
-        print(f"[deploy] Reusing existing session '{args.session}'.", flush=True)
 
     run_step(
         [*colab_cmd, "drivemount", "-s", args.session],
@@ -250,14 +380,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.no_tunnel:
         return 0
 
-    tunnel_cmd = build_ssh_tunnel_cmd(colab_cmd, args.session, args.port)
-    print(
-        f"[deploy] Forwarding http://127.0.0.1:{args.port} -> Colab:{args.port} "
-        "(press Ctrl+C to disconnect; run with --stop to release the GPU)...",
-        flush=True,
-    )
     try:
-        subprocess.run(tunnel_cmd, check=True)
+        run_supervised_tunnel(colab_cmd, args.session, args.port, args.keep_alive)
     except KeyboardInterrupt:
         print("\n[deploy] Tunnel closed. Session is still running on Colab.")
         print(f"[deploy] Run `python {__file__} -s {args.session} --stop` when done.")

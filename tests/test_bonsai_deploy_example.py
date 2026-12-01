@@ -94,6 +94,7 @@ def test_main_no_tunnel_flow(monkeypatch):
     ran = []
 
     monkeypatch.setattr(deploy, "session_exists", lambda *_: False)
+    monkeypatch.setattr(deploy, "try_adopt_untracked_session", lambda *_: False)
     monkeypatch.setattr(deploy, "run_step", lambda cmd, desc: ran.append(cmd))
     monkeypatch.setattr(deploy, "run_remote_serve", lambda *_: None)
 
@@ -102,3 +103,24 @@ def test_main_no_tunnel_flow(monkeypatch):
     assert ran[0] == ["colab", "new", "--gpu", "L4", "-s", "bonsai"]
     assert ran[1] == ["colab", "drivemount", "-s", "bonsai"]
     assert ran[2][:4] == ["colab", "upload", "-s", "bonsai"]
+
+
+def test_supervised_tunnel_reconnects_until_session_ends(monkeypatch):
+    deploy = _load_deploy()
+    popen_calls = []
+    alive_checks = iter([True, False])
+
+    class FakeProc:
+        def wait(self, timeout=None):
+            return 255
+
+    def fake_popen(cmd):
+        popen_calls.append(cmd)
+        return FakeProc()
+
+    monkeypatch.setattr(deploy.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(deploy, "session_exists", lambda *_: next(alive_checks))
+    monkeypatch.setattr(deploy.time, "sleep", lambda *_: None)
+
+    deploy.run_supervised_tunnel(["colab"], "bonsai", 8000, keep_alive_sec=0)
+    assert len(popen_calls) == 2

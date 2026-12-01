@@ -60,7 +60,10 @@ print(resp.choices[0].message.content)
 ### Common Options
 
 ```bash
-# 128K context with lossless FP16 KV cache
+# Run on a T4 GPU (15 GB VRAM) — automatically picks 64K context + q8_0 KV cache
+python examples/bonsai-2.5-27b-l4/deploy.py --gpu T4
+
+# 128K context with lossless FP16 KV cache on L4
 python examples/bonsai-2.5-27b-l4/deploy.py --ctx 131072
 
 # Text-only (skip 0.63 GB vision encoder)

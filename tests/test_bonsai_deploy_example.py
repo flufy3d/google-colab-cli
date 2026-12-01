@@ -24,7 +24,16 @@ def test_resolve_kv_cache_auto():
     assert deploy.resolve_kv_cache(262144, "auto") == "q8_0"
     assert deploy.resolve_kv_cache(131072, "auto") == "f16"
     assert deploy.resolve_kv_cache(65536, "auto") == "f16"
+    assert deploy.resolve_kv_cache(65536, "auto", "T4") == "q8_0"
     assert deploy.resolve_kv_cache(262144, "q4_0") == "q4_0"
+
+
+def test_build_remote_env_t4_defaults():
+    deploy = _load_deploy()
+    args = deploy.build_parser().parse_args(["--gpu", "T4"])
+    env = deploy.build_remote_env(args, api_key="")
+    assert env["CTX_SIZE"] == "65536"
+    assert env["KV_CACHE_TYPE"] == "q8_0"
 
 
 def test_build_remote_env_defaults():

@@ -16,6 +16,13 @@ import urllib.request
 
 DEFAULT_SESSION = "bonsai"
 DEFAULT_GPU = "L4"
+DEFAULT_CTX_BY_GPU = {
+    "T4": 65536,
+    "L4": 262144,
+    "G4": 262144,
+    "A100": 262144,
+    "H100": 262144,
+}
 DEFAULT_CTX = 262144
 DEFAULT_PORT = 8000
 DEFAULT_GDRIVE_DIR = "/content/drive/MyDrive/colab-bonsai-2.5"
@@ -23,11 +30,19 @@ DEFAULT_KEEP_ALIVE_SEC = 120
 REMOTE_SCRIPT_NAME = "bonsai_remote_serve.sh"
 
 
-def resolve_kv_cache(ctx_size: int, kv_cache: str) -> str:
-    """Pick Q8_0 KV cache automatically for >128K contexts to fit comfortably in 24GB VRAM."""
+def resolve_ctx_size(gpu: str, ctx_size: int | None) -> int:
+    if ctx_size is not None:
+        return ctx_size
+    return DEFAULT_CTX_BY_GPU.get(gpu.upper(), DEFAULT_CTX)
+
+
+def resolve_kv_cache(ctx_size: int, kv_cache: str, gpu: str = DEFAULT_GPU) -> str:
+    """Pick Q8_0 KV cache automatically for T4 or >128K contexts to fit VRAM comfortably."""
     if kv_cache != "auto":
         return kv_cache
-    return "q8_0" if ctx_size > 131072 else "f16"
+    if gpu.upper() == "T4" or ctx_size > 131072:
+        return "q8_0"
+    return "f16"
 
 
 def resolve_colab_cmd(explicit: str | None = None) -> list[str]:
@@ -40,10 +55,11 @@ def resolve_colab_cmd(explicit: str | None = None) -> list[str]:
 
 
 def build_remote_env(args: argparse.Namespace, api_key: str) -> dict[str, str]:
+    ctx_size = resolve_ctx_size(args.gpu, args.ctx)
     return {
         "GDRIVE_DIR": args.gdrive_dir,
-        "CTX_SIZE": str(args.ctx),
-        "KV_CACHE_TYPE": resolve_kv_cache(args.ctx, args.kv_cache),
+        "CTX_SIZE": str(ctx_size),
+        "KV_CACHE_TYPE": resolve_kv_cache(ctx_size, args.kv_cache, args.gpu),
         "ENABLE_VISION": "0" if args.no_vision else "1",
         "ENABLE_MTP": "0" if args.no_mtp else "1",
         "PORT": str(args.port),
@@ -257,7 +273,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--gpu", default=DEFAULT_GPU, help="Colab GPU accelerator (default: L4)"
     )
     parser.add_argument(
-        "--ctx", type=int, default=DEFAULT_CTX, help="Context length in tokens (default: 262144)"
+        "--ctx",
+        type=int,
+        default=None,
+        help="Context length in tokens (default: auto -> 262144 on L4+, 65536 on T4)",
     )
     parser.add_argument(
         "--kv-cache",

@@ -109,7 +109,7 @@ def try_adopt_untracked_session(session: str, gpu: str) -> bool:
         return False
 
     target_hw = gpu.upper()
-    tracked_endpoints = {s.endpoint for s in state.store.load().values()}
+    tracked_endpoints = {s.endpoint for s in state.store.list()}
     for a in state.client.list_assignments():
         if a.endpoint in tracked_endpoints:
             continue

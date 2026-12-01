@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One-click deployment for Ternary-Bonsai-2.5-27B on Google Colab L4 with Google Drive caching."""
+"""One-click deployment for Ternary-Bonsai-2.5-27B on Google Colab GPUs with Google Drive caching."""
 
 from __future__ import annotations
 
@@ -264,7 +264,7 @@ def run_supervised_tunnel(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="One-click Ternary-Bonsai-2.5-27B deployment on Colab L4 with Google Drive cache."
+        description="One-click Ternary-Bonsai-2.5-27B deployment on Colab GPUs with Google Drive cache."
     )
     parser.add_argument(
         "-s", "--session", default=DEFAULT_SESSION, help="Colab session name (default: bonsai)"

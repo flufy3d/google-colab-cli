@@ -1,6 +1,6 @@
-# Ternary-Bonsai-2.5-27B on Colab L4 (One-Click Deploy)
+# Ternary-Bonsai-2.5-27B on Colab GPU (One-Click Deploy)
 
-One-click deployment of [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) on a Google Colab **L4 (24 GB VRAM)** with persistent **Google Drive** caching for fast restarts.
+One-click deployment of [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) on Google Colab GPUs (**L4**, **T4**, **G4**, **A100**, **H100**) with persistent **Google Drive** caching for fast restarts.
 
 ## Highlights
 
@@ -30,7 +30,7 @@ One-click deployment of [`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`](https://hugging
 
 ```bash
 # Start L4, mount Drive, cache model/binary, launch server, and forward port 8000 locally
-python examples/bonsai-2.5-27b-l4/deploy.py
+python examples/bonsai-2.5-27b/deploy.py
 ```
 
 Once ready, open `http://127.0.0.1:8000` in your browser for the built-in Chat WebUI, or call the OpenAI-compatible API:
@@ -61,19 +61,19 @@ print(resp.choices[0].message.content)
 
 ```bash
 # Run on a T4 GPU (15 GB VRAM) — automatically picks 64K context + q8_0 KV cache
-python examples/bonsai-2.5-27b-l4/deploy.py --gpu T4
+python examples/bonsai-2.5-27b/deploy.py --gpu T4
 
 # 128K context with lossless FP16 KV cache on L4
-python examples/bonsai-2.5-27b-l4/deploy.py --ctx 131072
+python examples/bonsai-2.5-27b/deploy.py --ctx 131072
 
 # Text-only (skip 0.63 GB vision encoder)
-python examples/bonsai-2.5-27b-l4/deploy.py --no-vision
+python examples/bonsai-2.5-27b/deploy.py --no-vision
 
 # Also expose a temporary public HTTPS endpoint (auto-generates Bearer API key)
-python examples/bonsai-2.5-27b-l4/deploy.py --public
+python examples/bonsai-2.5-27b/deploy.py --public
 
 # Stop the Colab session and release the L4 GPU
-python examples/bonsai-2.5-27b-l4/deploy.py --stop
+python examples/bonsai-2.5-27b/deploy.py --stop
 ```
 
 ## Google Drive Cache Layout

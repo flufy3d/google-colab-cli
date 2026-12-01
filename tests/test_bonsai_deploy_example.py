@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 DEPLOY_PATH = (
     Path(__file__).resolve().parent.parent
     / "examples"
-    / "bonsai-2.5-27b-l4"
+    / "bonsai-2.5-27b"
     / "deploy.py"
 )
 

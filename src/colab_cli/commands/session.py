@@ -337,7 +337,8 @@ def status(
         if s:
             _print_status_for(s)
         else:
-            typer.echo(f"[colab] Session '{session}' not found.")
+            typer.echo(f"[colab] Session '{session}' not found.", err=True)
+            raise typer.Exit(1)
         return
 
     if not local_sessions:
@@ -390,6 +391,7 @@ def stop(
 
 def register(app: typer.Typer):
     app.command()(new)
+    app.command(name="start", hidden=True)(new)
     app.command(name="sessions")(sessions_command)
     app.command(name="restart-kernel")(restart_kernel)
     app.command()(status)

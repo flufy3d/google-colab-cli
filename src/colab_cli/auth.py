@@ -59,6 +59,7 @@ PUBLIC_SCOPES = [
 
 KEYRING_SERVICE_NAME = "google-colab-cli"
 KEYRING_USERNAME = "oauth_token"
+GDRIVE_KEYRING_USERNAME = "gdrive_rclone_token"
 KEYRING_TIMEOUT_SECONDS = 30.0
 
 # Plaintext token location used before tokens moved to the keyring. Read once
@@ -144,17 +145,19 @@ def _save_token_to_keyring(token_json: str) -> None:
     _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
 
 
-def _is_not_found_delete_error(backend, exc: PasswordDeleteError) -> bool:
+def _is_not_found_delete_error(
+    backend, exc: PasswordDeleteError, username: str = KEYRING_USERNAME
+) -> bool:
     cause = exc.__cause__
     if cause is not None:
         if type(cause).__name__ == "NotFound":
             return True
         if type(cause).__module__.startswith("keyring.backends.macOS"):
             return False
-    return backend.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME) is None
+    return backend.get_password(KEYRING_SERVICE_NAME, username) is None
 
 
-def _delete_token_from_keyring() -> bool:
+def _delete_token_from_keyring(username: str = KEYRING_USERNAME) -> bool:
     def delete_password() -> bool:
         _check_linux_keyring_locked()
         kr = keyring.get_keyring()
@@ -166,7 +169,7 @@ def _delete_token_from_keyring() -> bool:
             if isinstance(backend, _NullKeyring):
                 continue
             try:
-                backend.delete_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+                backend.delete_password(KEYRING_SERVICE_NAME, username)
                 removed = True
             except NotImplementedError:
                 continue
@@ -180,7 +183,7 @@ def _delete_token_from_keyring() -> bool:
                     no_keyring_warned = True
             except PasswordDeleteError as exc:
                 try:
-                    if not _is_not_found_delete_error(backend, exc):
+                    if not _is_not_found_delete_error(backend, exc, username=username):
                         errors.append(exc)
                 except Exception as check_exc:
                     errors.append(check_exc)
@@ -191,6 +194,66 @@ def _delete_token_from_keyring() -> bool:
         return removed
 
     return _run_with_timeout(delete_password, timeout=KEYRING_TIMEOUT_SECONDS)
+
+
+def validate_rclone_drive_token(raw: str) -> str:
+    """Validate and normalize an rclone Google Drive OAuth token JSON string."""
+    text = (raw or "").strip()
+    if not text:
+        raise ValueError("Empty token. Expected a JSON object containing refresh_token.")
+
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError("Invalid token format. Expected a JSON object from `rclone authorize \"drive\"`.")
+
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON in rclone token: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise ValueError("rclone token must be a JSON object.")
+
+    refresh_token = data.get("refresh_token")
+    if not isinstance(refresh_token, str) or not refresh_token.strip():
+        raise ValueError("rclone token JSON is missing a non-empty 'refresh_token'.")
+
+    return json.dumps(data, separators=(",", ":"))
+
+
+def get_gdrive_token() -> Optional[str]:
+    """Read the stored rclone Google Drive token JSON from the OS keyring."""
+    def get_password() -> Optional[str]:
+        _check_linux_keyring_locked()
+        return keyring.get_password(KEYRING_SERVICE_NAME, GDRIVE_KEYRING_USERNAME)
+
+    try:
+        return _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    except Exception as e:
+        logger.warning(f"Failed to load Google Drive token from keyring: {e}")
+        typer.echo(
+            f"Warning: Could not read Google Drive token from the OS keyring ({e}).",
+            err=True,
+        )
+        return None
+
+
+def save_gdrive_token(raw_token: str) -> str:
+    """Validate and persist an rclone Google Drive token JSON in the OS keyring."""
+    normalized = validate_rclone_drive_token(raw_token)
+
+    def set_password() -> None:
+        _check_linux_keyring_locked()
+        keyring.set_password(KEYRING_SERVICE_NAME, GDRIVE_KEYRING_USERNAME, normalized)
+
+    _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    return normalized
+
+
+def clear_gdrive_token() -> bool:
+    """Remove the stored rclone Google Drive token from the OS keyring."""
+    return _delete_token_from_keyring(username=GDRIVE_KEYRING_USERNAME)
 
 
 def clear_oauth_token() -> bool:

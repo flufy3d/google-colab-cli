@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-01: Added zero-GCP one-time-token Google Drive mounting via `rclone` to `colab drivemount`. Users can save an `rclone authorize "drive"` JSON token once with `colab drivemount --setup` (or `--token <json>`), stored in the OS keyring under `(google-colab-cli, gdrive_rclone_token)` and removable via `--clear-token`. When a token is stored, `colab drivemount` automatically installs `fuse3`/`rclone` on the VM if needed, writes a `0600` `rclone.conf`, and mounts `gdrive:` at `<path>/MyDrive` with `--vfs-cache-mode full --daemon` non-interactively (redacting the token from session history logs). Pass `--native` to force Colab's original `DriveFS` browser-consent flow.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
 2026-11-07: Optimized `_get_adc_credentials` in `auth.py` to stub `google.auth._cloud_sdk.get_project_id` around `google.auth.default()`. When ADC user credentials lack a `quota_project_id`, `google-auth` otherwise spawns `gcloud config get-value project` on every CLI invocation to resolve a `project_id` that `_get_adc_credentials` immediately discards (`_`).
@@ -158,6 +159,19 @@ How each provider supplies the scopes:
     raw response body (often HTML). The CLI prints the status, points at
     `colab whoami`, logs the body to the history file, and answers the waiting
     kernel request so `drivemount` exits instead of hanging until its timeout.
+-   **Non-interactive one-time-token mode (`rclone`)**: To avoid repeating the
+    browser consent flow on every session without configuring a GCP OAuth app,
+    users can run `rclone authorize "drive"` once on any machine with a browser
+    and persist the resulting JSON token in the OS keyring via
+    `colab drivemount --setup` or `colab drivemount --token '<json>'` (stored
+    under `service_name="google-colab-cli"`, `username="gdrive_rclone_token"`,
+    removable with `colab drivemount --clear-token`). When a token is present
+    and `--native` is not passed, `colab drivemount` installs `fuse3` and
+    `rclone` on the VM if missing, writes `/root/.config/rclone/rclone.conf`
+    (`0600`), and mounts `gdrive:` at `<path>/MyDrive` using
+    `--vfs-cache-mode full --daemon` with `allow_stdin=False`. The injected
+    script is redacted in `~/.config/colab-cli/history/*.jsonl` so the Drive
+    refresh token is never written to history logs.
 
 ### 4. Logging and Notebook Capture (`colab log`)
 

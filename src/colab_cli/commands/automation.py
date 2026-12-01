@@ -23,7 +23,12 @@ from typing_extensions import Annotated
 
 from colab_cli.runtime import ColabRuntime
 from colab_cli.contents import ContentsClient
-from colab_cli.auth import get_credentials
+from colab_cli.auth import (
+    clear_gdrive_token,
+    get_credentials,
+    get_gdrive_token,
+    save_gdrive_token,
+)
 from colab_cli.utils import get_status_code, open_url_in_browser, render_display_data
 
 _console = Console()
@@ -117,6 +122,65 @@ def show_drive_auth_url(uri: str) -> bool:
     return True
 
 
+def _build_rclone_mount_code(path: str, token_json: str) -> str:
+    return f"""
+import os, shutil, subprocess, time
+
+mount_root = {path!r}
+token_json = {token_json!r}
+mount_target = os.path.join(mount_root, "MyDrive")
+
+if os.path.ismount(mount_target):
+    print(f"Already mounted at {{mount_root}} (MyDrive at {{mount_target}})")
+else:
+    if not shutil.which("fusermount3"):
+        subprocess.run(
+            "apt-get update -qq && apt-get install -y -qq fuse3",
+            shell=True,
+            check=True,
+        )
+    if not shutil.which("rclone"):
+        subprocess.run(
+            "curl -fsSL https://rclone.org/install.sh | bash",
+            shell=True,
+            check=True,
+        )
+
+    conf_dir = "/root/.config/rclone"
+    conf_path = os.path.join(conf_dir, "rclone.conf")
+    os.makedirs(conf_dir, exist_ok=True)
+    with open(conf_path, "w", encoding="utf-8") as f:
+        f.write("[gdrive]\\ntype = drive\\nscope = drive\\ntoken = " + token_json + "\\n")
+    os.chmod(conf_path, 0o600)
+
+    os.makedirs(mount_target, exist_ok=True)
+    res = subprocess.run(
+        [
+            "rclone",
+            "mount",
+            "gdrive:",
+            mount_target,
+            "--vfs-cache-mode",
+            "full",
+            "--daemon",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"rclone mount failed (exit {{res.returncode}}): {{res.stderr.strip()}}")
+
+    for _ in range(25):
+        if os.path.ismount(mount_target):
+            break
+        time.sleep(0.2)
+    if not os.path.ismount(mount_target):
+        raise RuntimeError(f"rclone mount did not become active at {{mount_target}}")
+
+    print(f"Mounted at {{mount_root}} (MyDrive at {{mount_target}})")
+""".lstrip()
+
+
 def run_automation(
     name: str,
     op: str,
@@ -124,6 +188,7 @@ def run_automation(
     allow_stdin: bool = False,
     path: str = None,
     timeout: Optional[float] = None,
+    log_code: Optional[str] = None,
 ):
     from colab_cli.common import state
 
@@ -241,12 +306,17 @@ def run_automation(
         )
         state.store.add(s)
 
+        recorded_code = code if log_code is None else log_code
         if op == "drivemount":
             state.history.log_event(
-                name, "automation", {"op": "drivemount", "path": path, "code": code}
+                name,
+                "automation",
+                {"op": "drivemount", "path": path, "code": recorded_code},
             )
         else:
-            state.history.log_event(name, "automation", {"op": op, "code": code})
+            state.history.log_event(
+                name, "automation", {"op": op, "code": recorded_code}
+            )
 
         outputs = runtime.execute_code(code, allow_stdin=allow_stdin, timeout=timeout)
         state.history.log_event(
@@ -299,11 +369,87 @@ def drivemount(
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
     path: Annotated[str, typer.Argument(help="Mount path")] = "/content/drive",
+    setup: Annotated[
+        bool,
+        typer.Option(
+            "--setup",
+            help="Save a one-time rclone Google Drive token to the OS keyring",
+        ),
+    ] = False,
+    token: Annotated[
+        Optional[str],
+        typer.Option(
+            "--token",
+            help="rclone Google Drive token JSON to save (implies --setup)",
+        ),
+    ] = None,
+    clear_token: Annotated[
+        bool,
+        typer.Option(
+            "--clear-token",
+            help="Remove the stored Google Drive rclone token from the OS keyring",
+        ),
+    ] = False,
+    native: Annotated[
+        bool,
+        typer.Option(
+            "--native",
+            help="Force Colab's native DriveFS browser-consent mount",
+        ),
+    ] = False,
 ):
     """Mount Google Drive at path"""
     from colab_cli.common import state
 
+    if clear_token:
+        try:
+            removed = clear_gdrive_token()
+        except Exception as e:
+            typer.echo(f"[colab] Failed to remove Google Drive token: {e}", err=True)
+            raise typer.Exit(1)
+        if removed:
+            typer.echo("[colab] Removed stored Google Drive token from OS keyring.")
+        else:
+            typer.echo("[colab] No stored Google Drive token found.")
+        return
+
+    if setup or token is not None:
+        raw_token = token
+        if raw_token is None:
+            typer.echo(
+                "\n[colab] One-time Google Drive setup (zero GCP config):\n"
+                '  1. On any machine with a browser, run:  rclone authorize "drive"\n'
+                "  2. Sign in and approve access in the browser.\n"
+                "  3. Paste the JSON token printed by rclone below.\n"
+            )
+            raw_token = input("Paste the rclone token JSON: ").strip()
+        try:
+            save_gdrive_token(raw_token)
+        except Exception as e:
+            typer.echo(f"[colab] Invalid or unsavable Google Drive token: {e}", err=True)
+            raise typer.Exit(1)
+        typer.echo(
+            "[colab] Google Drive token saved to OS keyring. "
+            "Future `colab drivemount` calls will mount automatically without browser prompts."
+        )
+        return
+
     name = state.resolve_session(session)
+    stored_token = None if native else get_gdrive_token()
+    if stored_token:
+        code = _build_rclone_mount_code(path, stored_token)
+        typer.echo(f"[colab] Mounting Google Drive via rclone to '{path}' on {name}...")
+        run_automation(
+            name,
+            "drivemount",
+            code,
+            allow_stdin=False,
+            path=path,
+            timeout=INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
+            log_code="[rclone mount script redacted]",
+        )
+        return
+
     code = f"from google.colab import drive\ndrive.mount('{path}')"
     typer.echo(f"[colab] Mounting Google Drive to '{path}' on {name}...")
     run_automation(

@@ -313,3 +313,149 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+def test_validate_rclone_drive_token_accepts_raw_and_wrapped_json():
+    from colab_cli.auth import validate_rclone_drive_token
+
+    raw = '{"access_token":"a","refresh_token":"r123","token_type":"Bearer"}'
+    assert '"refresh_token":"r123"' in validate_rclone_drive_token(raw)
+
+    wrapped = (
+        "Paste the following into your remote machine --->\n"
+        f"{raw}\n"
+        "<---End paste\n"
+    )
+    assert '"refresh_token":"r123"' in validate_rclone_drive_token(wrapped)
+
+
+@pytest.mark.parametrize("bad", ["", "not json", "[]", '{"access_token":"a"}', '{"refresh_token":""}'])
+def test_validate_rclone_drive_token_rejects_invalid(bad):
+    from colab_cli.auth import validate_rclone_drive_token
+
+    with pytest.raises(ValueError):
+        validate_rclone_drive_token(bad)
+
+
+def test_gdrive_token_keyring_roundtrip():
+    import keyring
+    from keyring.backend import KeyringBackend
+    from colab_cli.auth import (
+        clear_gdrive_token,
+        get_gdrive_token,
+        save_gdrive_token,
+    )
+
+    class _MemoryKeyring(KeyringBackend):
+        priority = 1
+        store = {}
+
+        def get_password(self, service, username):
+            return self.store.get((service, username))
+
+        def set_password(self, service, username, password):
+            self.store[(service, username)] = password
+
+        def delete_password(self, service, username):
+            if (service, username) not in self.store:
+                from keyring.errors import PasswordDeleteError
+
+                raise PasswordDeleteError("missing")
+            del self.store[(service, username)]
+
+    prev = keyring.get_keyring()
+    keyring.set_keyring(_MemoryKeyring())
+    try:
+        assert get_gdrive_token() is None
+        saved = save_gdrive_token('{"refresh_token":"rt-1","access_token":"at-1"}')
+        assert '"refresh_token":"rt-1"' in saved
+        assert get_gdrive_token() == saved
+        assert clear_gdrive_token() is True
+        assert get_gdrive_token() is None
+        assert clear_gdrive_token() is False
+    finally:
+        keyring.set_keyring(prev)
+
+
+@patch("colab_cli.commands.automation.save_gdrive_token")
+def test_drivemount_setup_with_token_flag(mock_save):
+    token = '{"refresh_token":"rt-xyz","access_token":"at"}'
+    mock_save.return_value = token
+
+    result = runner.invoke(app, ["drivemount", "--token", token])
+    assert result.exit_code == 0
+    mock_save.assert_called_once_with(token)
+    assert "saved" in result.output.lower()
+
+
+@patch("colab_cli.commands.automation.save_gdrive_token")
+def test_drivemount_setup_prompts_when_no_token_flag(mock_save):
+    token = '{"refresh_token":"rt-prompt"}'
+    mock_save.return_value = token
+
+    result = runner.invoke(app, ["drivemount", "--setup"], input=token + "\n")
+    assert result.exit_code == 0
+    mock_save.assert_called_once_with(token)
+    assert 'rclone authorize "drive"' in result.output
+
+
+@patch("colab_cli.commands.automation.save_gdrive_token", side_effect=ValueError("bad token"))
+def test_drivemount_setup_invalid_token_exits_nonzero(mock_save):
+    result = runner.invoke(app, ["drivemount", "--token", "not-json"])
+    assert result.exit_code == 1
+    assert "bad token" in result.output
+
+
+@patch("colab_cli.commands.automation.clear_gdrive_token", return_value=True)
+def test_drivemount_clear_token(mock_clear):
+    result = runner.invoke(app, ["drivemount", "--clear-token"])
+    assert result.exit_code == 0
+    mock_clear.assert_called_once()
+    assert "removed" in result.output.lower()
+
+
+@patch("colab_cli.commands.automation.get_gdrive_token", return_value='{"refresh_token":"secret-rt"}')
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivemount_uses_rclone_when_token_stored(
+    mock_state, mock_runtime_class, mock_get_token, mock_session
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "Mounted"}]
+
+    result = runner.invoke(app, ["drivemount", "-s", "test-session", "/content/drive"])
+    assert result.exit_code == 0
+
+    called_code = mock_runtime.execute_code.call_args[0][0]
+    _, kwargs = mock_runtime.execute_code.call_args
+    assert "rclone" in called_code
+    assert "fuse3" in called_code
+    assert "secret-rt" in called_code
+    assert "--vfs-cache-mode" in called_code
+    assert kwargs.get("allow_stdin") is False
+
+    for call in mock_state.history.log_event.call_args_list:
+        assert "secret-rt" not in str(call)
+
+
+@patch("colab_cli.commands.automation.get_gdrive_token", return_value='{"refresh_token":"secret-rt"}')
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivemount_native_flag_bypasses_rclone_token(
+    mock_state, mock_runtime_class, mock_get_token, mock_session
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "Mounted"}]
+
+    result = runner.invoke(
+        app, ["drivemount", "--native", "-s", "test-session", "/content/drive"]
+    )
+    assert result.exit_code == 0
+
+    called_code = mock_runtime.execute_code.call_args[0][0]
+    assert "drive.mount('/content/drive')" in called_code
+    mock_get_token.assert_not_called()

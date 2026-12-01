@@ -169,7 +169,7 @@ SERVER_PID=$!
 
 log "Waiting for llama-server (PID $SERVER_PID) to load model into VRAM..."
 READY=0
-for i in $(seq 1 180); do
+for i in $(seq 1 360); do
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     log "ERROR: llama-server exited unexpectedly. Last 40 log lines:"
     tail -n 40 "$SERVER_LOG" || true

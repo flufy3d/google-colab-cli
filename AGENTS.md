@@ -1,5 +1,9 @@
 # Colab CLI: Agent Guidelines
 
+## Fork-Specific Notes
+- This fork (`flufy3d/google-colab-cli`) uses **`spk`** as its default branch (renamed from `win-main`). `spk` carries native Windows support plus cross-platform fixes on top of upstream `main`; merge upstream into `spk` rather than switching to it.
+- The platform-support target is **Linux, macOS, and Windows** (native PowerShell/CMD and Git Bash/MSYS). A change that fixes Windows must keep the POSIX paths working, and vice versa; verify with `uv run pytest tests/` on the host platform.
+
 ## Architecture Overview
 - **CLI**: Modular `Typer` based entry point in `cli.py` with subcommands in `commands/`.
 - **Common**: `common.py` centralizes shared `State` (lazy-loading) and session resolution.

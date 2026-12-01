@@ -7,8 +7,9 @@ workloads — typically training jobs — through `colab` on Windows.
 Everything below was verified live on 2026-11-27 against a Pro-tier account from
 Git Bash on Windows (`win32`), using the working-tree build (`0.1.dev116+g6f9d49b79`).
 
-> Windows is not yet an officially announced platform (see the note in `README.md`); this
-> guide documents the workflows that verifiably work today, and the flags/paths that differ.
+> Windows is supported alongside Linux and macOS (see the platform note in `README.md`); this
+> guide documents the Windows-specific workflows that verifiably work today, and the
+> flags/paths that differ from the POSIX shells.
 
 ## 1. One-time setup
 

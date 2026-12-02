@@ -7,7 +7,7 @@ Designed to support seamless developer productivity, headless automation, and AI
 [Demo](https://github.com/user-attachments/assets/656226a9-af13-4fdb-8eda-d7de747336a2)
 
 > [!NOTE]
-> **Platform support:** the Colab CLI supports **Linux, macOS, and Windows** (native PowerShell/CMD and Git Bash/MSYS). See [Windows notes](docs/agent-usage-windows.md) for shell-specific path handling.
+> **Platform support:** the Colab CLI supports **Linux, macOS, and Windows** (native PowerShell/CMD and Git Bash/MSYS). See the [agent usage guide](docs/agent-usage.md) for headless/agent workflows and shell-specific path handling.
 
 > [!TIP]
 > Looking for in-notebook, interactive agent-assisted coding instead of a terminal workflow? See the [Colab MCP Server](https://github.com/googlecolab/colab-mcp).
@@ -186,7 +186,7 @@ For comprehensive architectural overviews and deep-dives into specific CLI sub-s
 * [File Management & Jupyter Contents API](docs/03_file_management.md)
 * [Authentication Providers & VM Automation](docs/04_automation_and_utility.md)
 * [Ephemeral Job Runner Design](docs/05_run_command.md)
-* [Driving the CLI from Automated Agents on Windows](docs/agent-usage-windows.md)
+* [Driving the CLI from Automated Agents (Linux, macOS, Windows)](docs/agent-usage.md)
 
 To view interactive walkthroughs of eleven real-world automated scenarios, check out the [Demo Walkthroughs](docs/demos.md).
 

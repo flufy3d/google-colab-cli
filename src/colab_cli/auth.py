@@ -67,7 +67,12 @@ KEYRING_TIMEOUT_SECONDS = 30.0
 LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
 
 
-def _run_with_timeout(func, *args, timeout: float):
+def _run_with_timeout(
+    func,
+    *args,
+    timeout: float,
+    cancel_event: Optional[threading.Event] = None,
+):
     """Run a blocking callable in a daemon thread and raise TimeoutError if it hangs."""
     result = None
     error: Optional[BaseException] = None
@@ -83,6 +88,8 @@ def _run_with_timeout(func, *args, timeout: float):
     thread.start()
     thread.join(timeout=timeout)
     if thread.is_alive():
+        if cancel_event is not None:
+            cancel_event.set()
         # Python's threading.Thread has no API to terminate a thread blocked in
         # an OS/D-Bus call; daemon=True ensures it won't block interpreter exit
         # and is reaped by the OS when the CLI process finishes.
@@ -93,7 +100,9 @@ def _run_with_timeout(func, *args, timeout: float):
     return result
 
 
-def _check_linux_keyring_locked() -> None:
+def _check_linux_keyring_locked(
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
     """Warn if the active Linux SecretService keyring collection is locked."""
     if sys.platform != "linux":
         return
@@ -111,6 +120,8 @@ def _check_linux_keyring_locked() -> None:
             return
 
         with closing(secretstorage.dbus_init()) as bus:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             collection_path = getattr(primary, "preferred_collection", None)
             collection = (
                 secretstorage.Collection(bus, collection_path)
@@ -118,6 +129,8 @@ def _check_linux_keyring_locked() -> None:
                 else secretstorage.Collection(bus)
             )
             if collection.is_locked():
+                if cancel_event is not None and cancel_event.is_set():
+                    return
                 label = collection.get_label() or collection.collection_path
                 msg = (
                     f"Keyring '{label}' is locked; waiting on unlock prompt for "
@@ -130,19 +143,31 @@ def _check_linux_keyring_locked() -> None:
 
 
 def _get_token_from_keyring() -> Optional[str]:
+    cancelled = threading.Event()
+
     def get_password() -> Optional[str]:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return None
         return keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
 
-    return _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    return _run_with_timeout(
+        get_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
 
 
 def _save_token_to_keyring(token_json: str) -> None:
+    cancelled = threading.Event()
+
     def set_password() -> None:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return
         keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, token_json)
 
-    _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    _run_with_timeout(
+        set_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
 
 
 def _is_not_found_delete_error(
@@ -158,14 +183,20 @@ def _is_not_found_delete_error(
 
 
 def _delete_token_from_keyring(username: str = KEYRING_USERNAME) -> bool:
+    cancelled = threading.Event()
+
     def delete_password() -> bool:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return False
         kr = keyring.get_keyring()
         backends = list(kr.backends) if isinstance(kr, chainer.ChainerBackend) else [kr]
         removed = False
         errors: list[Exception] = []
         no_keyring_warned = False
         for backend in backends:
+            if cancelled.is_set():
+                return removed
             if isinstance(backend, _NullKeyring):
                 continue
             try:
@@ -193,7 +224,9 @@ def _delete_token_from_keyring(username: str = KEYRING_USERNAME) -> bool:
             raise errors[0]
         return removed
 
-    return _run_with_timeout(delete_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    return _run_with_timeout(
+        delete_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
 
 
 def validate_rclone_drive_token(raw: str) -> str:
@@ -224,12 +257,18 @@ def validate_rclone_drive_token(raw: str) -> str:
 
 def get_gdrive_token() -> Optional[str]:
     """Read the stored rclone Google Drive token JSON from the OS keyring."""
+    cancelled = threading.Event()
+
     def get_password() -> Optional[str]:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return None
         return keyring.get_password(KEYRING_SERVICE_NAME, GDRIVE_KEYRING_USERNAME)
 
     try:
-        return _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+        return _run_with_timeout(
+            get_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+        )
     except Exception as e:
         logger.warning(f"Failed to load Google Drive token from keyring: {e}")
         typer.echo(
@@ -243,11 +282,17 @@ def save_gdrive_token(raw_token: str) -> str:
     """Validate and persist an rclone Google Drive token JSON in the OS keyring."""
     normalized = validate_rclone_drive_token(raw_token)
 
+    cancelled = threading.Event()
+
     def set_password() -> None:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return
         keyring.set_password(KEYRING_SERVICE_NAME, GDRIVE_KEYRING_USERNAME, normalized)
 
-    _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    _run_with_timeout(
+        set_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
     return normalized
 
 

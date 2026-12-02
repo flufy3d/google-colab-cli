@@ -141,7 +141,7 @@ def test_proxy_command_survives_msys_ssh_shell(
 
 @pytest.mark.skipif(
     sys.platform != "win32" or not shutil.which("ssh"),
-    reason="requires Windows OpenSSH",
+    reason="requires an ssh client on Windows",
 )
 def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
     package = tmp_path / "colab_cli"
@@ -167,7 +167,7 @@ def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
         [
             "ssh",
             "-F",
-            os.devnull,
+            ssh._ssh_null_device(),
             "-o",
             f"ProxyCommand={command}",
             "-o",
